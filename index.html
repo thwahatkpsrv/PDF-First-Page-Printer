@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PDF First Page Printer</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="hero">
+        <p class="eyebrow">Electron PDF Printer</p>
+        <h1>Print only page 1 from every PDF in a folder.</h1>
+        <p class="hero-copy">
+          Pick a folder with hundreds of PDFs, choose a printer, and send only the
+          first page of each file to print.
+        </p>
+      </section>
+
+      <section class="panel">
+        <div class="controls">
+          <button id="choose-folder">Choose PDF Folder</button>
+          <button id="refresh-printers" class="secondary">Refresh Printers</button>
+        </div>
+
+        <div class="field-group">
+          <label for="folder-path">Selected Folder</label>
+          <input id="folder-path" type="text" readonly placeholder="No folder selected" />
+        </div>
+
+        <div class="grid">
+          <div class="field-group">
+            <label for="printer-select">Printer</label>
+            <select id="printer-select"></select>
+            <small id="printer-status">Checking printer status...</small>
+          </div>
+
+          <div class="field-group">
+            <label for="pdf-count">PDF Files Found</label>
+            <input id="pdf-count" type="text" readonly value="0" />
+          </div>
+        </div>
+
+        <button id="start-print" class="primary" disabled>Print First Pages</button>
+
+        <div class="status-box">
+          <div class="status-row">
+            <span>Status</span>
+            <strong id="status-text">Waiting for folder selection</strong>
+          </div>
+          <div class="status-row">
+            <span>Progress</span>
+            <strong id="progress-text">0 / 0</strong>
+          </div>
+          <div class="progress-bar">
+            <div id="progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="list-wrap">
+          <h2>PDF Files</h2>
+          <ul id="pdf-list"></ul>
+        </div>
+
+        <div class="list-wrap">
+          <h2>Failed Prints</h2>
+          <ul id="failed-list"></ul>
+        </div>
+      </section>
+    </main>
+
+    <script src="renderer.js"></script>
+  </body>
+  </html>
