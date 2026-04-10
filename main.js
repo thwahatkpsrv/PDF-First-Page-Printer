@@ -6,10 +6,14 @@ const { PDFDocument } = require("pdf-lib");
 const { pathToFileURL } = require("url");
 
 let mainWindow;
+let activePrintJob = null;
 const MICRONS_PER_INCH = 25400;
 const PDF_POINTS_PER_INCH = 72;
 const SCREEN_PIXELS_PER_INCH = 96;
 const MINIMUM_CHROMIUM_PAGE_SIZE_MICRONS = 353;
+const PDF_RENDER_TIMEOUT_MS = 15000;
+const PDF_RENDER_STABLE_DELAY_MS = 1200;
+const PRINT_RETRY_LIMIT = 2;
 
 const PRINTER_STATUS_FLAGS = [
   { value: 0x00000001, label: "Paused", blocking: true },
@@ -78,16 +82,42 @@ async function getPdfFiles(folderPath) {
     .sort((a, b) => a.localeCompare(b));
 }
 
-async function createFirstPagePdf(sourcePath, outputDir) {
+async function createPrintablePdf(sourcePath, outputDir, pageCount) {
   const originalBytes = await fs.readFile(sourcePath);
-  const originalPdf = await PDFDocument.load(originalBytes);
+  const originalPdf = await PDFDocument.load(originalBytes, {
+    ignoreEncryption: true,
+    updateMetadata: false
+  });
+
+  if (originalPdf.getPageCount() === 0) {
+    throw new Error("PDF has no pages.");
+  }
+
   const firstPagePdf = await PDFDocument.create();
-  const [firstPage] = await firstPagePdf.copyPages(originalPdf, [0]);
-  const { width, height } = firstPage.getSize();
+  const pagesToCopy = Math.min(originalPdf.getPageCount(), pageCount);
+  let firstPageBox = null;
 
-  firstPagePdf.addPage(firstPage);
+  for (let index = 0; index < pagesToCopy; index += 1) {
+    const sourcePage = originalPdf.getPage(index);
+    const cropBox = getEffectivePageBox(sourcePage);
+    const embeddedPage = await firstPagePdf.embedPage(sourcePage, cropBox);
+    const newPage = firstPagePdf.addPage([cropBox.width, cropBox.height]);
 
-  const outputBytes = await firstPagePdf.save();
+    newPage.drawPage(embeddedPage, {
+      x: 0,
+      y: 0,
+      width: cropBox.width,
+      height: cropBox.height
+    });
+
+    if (index === 0) {
+      firstPageBox = cropBox;
+    }
+  }
+
+  const outputBytes = await firstPagePdf.save({
+    useObjectStreams: false
+  });
   const outputPath = path.join(
     outputDir,
     `${path.parse(sourcePath).name}-page-1.pdf`
@@ -97,8 +127,29 @@ async function createFirstPagePdf(sourcePath, outputDir) {
 
   return {
     outputPath,
-    pageSize: getPrintPageSize(width, height),
-    windowSize: getPreviewWindowSize(width, height)
+    pageSize: pagesToCopy === 1 && firstPageBox
+      ? getPrintPageSize(firstPageBox.width, firstPageBox.height)
+      : undefined,
+    windowSize: firstPageBox
+      ? getPreviewWindowSize(firstPageBox.width, firstPageBox.height)
+      : undefined,
+    landscape: pagesToCopy === 1 && firstPageBox ? firstPageBox.width > firstPageBox.height : false,
+    pagesPrinted: pagesToCopy
+  };
+}
+
+function getEffectivePageBox(page) {
+  const mediaBox = page.getMediaBox();
+  const cropBox = typeof page.getCropBox === "function" ? page.getCropBox() : mediaBox;
+  const activeBox = cropBox?.width > 0 && cropBox?.height > 0 ? cropBox : mediaBox;
+
+  return {
+    left: activeBox.x || 0,
+    bottom: activeBox.y || 0,
+    right: (activeBox.x || 0) + activeBox.width,
+    top: (activeBox.y || 0) + activeBox.height,
+    width: activeBox.width,
+    height: activeBox.height
   };
 }
 
@@ -124,52 +175,127 @@ function pointsToMicrons(points) {
 }
 
 async function printPdfFile(pdfPath, printerName, printOptions = {}) {
+  let lastError;
+
+  for (let attempt = 1; attempt <= PRINT_RETRY_LIMIT; attempt += 1) {
+    try {
+      await printPdfFileOnce(pdfPath, printerName, printOptions);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError || new Error("Printing failed.");
+}
+
+async function printPdfFileOnce(pdfPath, printerName, printOptions = {}) {
   return new Promise((resolve, reject) => {
     const printWindow = new BrowserWindow({
       show: false,
       width: printOptions.windowSize?.width || 800,
       height: printOptions.windowSize?.height || 600,
       webPreferences: {
-        plugins: true
+        plugins: true,
+        backgroundThrottling: false
       }
     });
+    if (activePrintJob) {
+      activePrintJob.window = printWindow;
+    }
+    let settled = false;
+
+    const finish = (callback) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      cleanup();
+      callback();
+    };
 
     const cleanup = () => {
+      if (activePrintJob?.window === printWindow) {
+        activePrintJob.window = null;
+      }
+
       if (!printWindow.isDestroyed()) {
         printWindow.close();
       }
     };
 
-    printWindow.webContents.once("did-finish-load", () => {
-      setTimeout(() => {
+    printWindow.webContents.once("did-finish-load", async () => {
+      try {
+        await waitForPdfViewerToSettle(printWindow);
+
         printWindow.webContents.print(
           {
             silent: true,
-            printBackground: false,
+            printBackground: true,
             deviceName: printerName || undefined,
             margins: { marginType: "none" },
+            landscape: Boolean(printOptions.landscape),
+            scaleFactor: 100,
             pageSize: printOptions.pageSize
           },
           (success, failureReason) => {
-            cleanup();
-
             if (!success) {
-              reject(new Error(failureReason || "Printing failed."));
+              finish(() => reject(new Error(failureReason || "Printing failed.")));
               return;
             }
 
-            resolve();
+            finish(resolve);
           }
         );
-      }, 500);
+      } catch (error) {
+        finish(() => reject(error));
+      }
     });
 
     printWindow.webContents.once("did-fail-load", (_event, errorCode, errorDescription) => {
-      cleanup();
-      reject(new Error(`Failed to load PDF for printing: ${errorCode} ${errorDescription}`));
+      finish(() => reject(new Error(`Failed to load PDF for printing: ${errorCode} ${errorDescription}`)));
     });
 
     printWindow.loadURL(pathToFileURL(pdfPath).toString());
+  });
+}
+
+async function waitForPdfViewerToSettle(printWindow) {
+  const startTime = Date.now();
+
+  while (Date.now() - startTime < PDF_RENDER_TIMEOUT_MS) {
+    if (printWindow.isDestroyed()) {
+      throw new Error("Print window was closed before the PDF finished rendering.");
+    }
+
+    const state = await printWindow.webContents.executeJavaScript(
+      `(() => {
+        const embed = document.querySelector('embed, iframe, object');
+        const rect = embed?.getBoundingClientRect?.() || null;
+        return {
+          readyState: document.readyState,
+          hasViewer: Boolean(embed),
+          hasSize: Boolean(rect && rect.width > 0 && rect.height > 0)
+        };
+      })()`,
+      true
+    );
+
+    if (state.readyState === "complete" && state.hasViewer && state.hasSize) {
+      await delay(PDF_RENDER_STABLE_DELAY_MS);
+      return;
+    }
+
+    await delay(250);
+  }
+
+  throw new Error("Timed out while waiting for the PDF viewer to finish rendering.");
+}
+
+function delay(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
   });
 }
 
@@ -229,8 +355,23 @@ ipcMain.handle("get-printers", async () => {
   return getAvailablePrinters();
 });
 
+ipcMain.handle("cancel-print-job", async () => {
+  if (!activePrintJob) {
+    return { cancelled: false };
+  }
+
+  activePrintJob.cancelled = true;
+
+  if (activePrintJob.window && !activePrintJob.window.isDestroyed()) {
+    activePrintJob.window.close();
+  }
+
+  return { cancelled: true };
+});
+
 ipcMain.handle("print-first-pages", async (_event, payload) => {
   const { folderPath, printerName } = payload;
+  const pageCount = Math.max(1, Number.parseInt(payload.pageCount, 10) || 1);
 
   if (!folderPath) {
     throw new Error("Folder path is required.");
@@ -266,14 +407,35 @@ ipcMain.handle("print-first-pages", async (_event, payload) => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pdf-first-page-"));
   const failed = [];
   let printed = 0;
+  const printJob = {
+    cancelled: false,
+    window: null
+  };
+  activePrintJob = printJob;
 
   try {
     for (const pdfFile of pdfFiles) {
+      if (printJob.cancelled) {
+        mainWindow.webContents.send("print-progress", {
+          currentFile: path.basename(pdfFile),
+          printed,
+          total: pdfFiles.length,
+          cancelled: true
+        });
+        break;
+      }
+
       try {
-        const singlePagePdf = await createFirstPagePdf(pdfFile, tempRoot);
-        await printPdfFile(singlePagePdf.outputPath, printerName, {
-          pageSize: singlePagePdf.pageSize,
-          windowSize: singlePagePdf.windowSize
+        const printablePdf = await createPrintablePdf(pdfFile, tempRoot, pageCount);
+
+        if (printJob.cancelled) {
+          break;
+        }
+
+        await printPdfFile(printablePdf.outputPath, printerName, {
+          pageSize: printablePdf.pageSize,
+          windowSize: printablePdf.windowSize,
+          landscape: printablePdf.landscape
         });
         printed += 1;
 
@@ -283,6 +445,16 @@ ipcMain.handle("print-first-pages", async (_event, payload) => {
           total: pdfFiles.length
         });
       } catch (error) {
+        if (printJob.cancelled) {
+          mainWindow.webContents.send("print-progress", {
+            currentFile: path.basename(pdfFile),
+            printed,
+            total: pdfFiles.length,
+            cancelled: true
+          });
+          break;
+        }
+
         failed.push({
           file: path.basename(pdfFile),
           reason: error.message
@@ -297,12 +469,14 @@ ipcMain.handle("print-first-pages", async (_event, payload) => {
       }
     }
   } finally {
+    activePrintJob = null;
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
 
   return {
     total: pdfFiles.length,
     printed,
-    failed
+    failed,
+    cancelled: printJob.cancelled
   };
 });

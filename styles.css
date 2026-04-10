@@ -72,7 +72,8 @@ body {
 
 .controls,
 .grid,
-.status-row {
+.status-row,
+.action-row {
   display: flex;
   gap: 14px;
   align-items: center;
@@ -146,9 +147,18 @@ button.secondary {
 }
 
 button.primary {
-  margin: 4px 0 20px;
-  width: 100%;
+  flex: 1 1 220px;
   font-size: 1.02rem;
+}
+
+.action-row {
+  margin: 4px 0 20px;
+  flex-wrap: wrap;
+}
+
+#stop-print {
+  flex: 0 0 auto;
+  min-width: 160px;
 }
 
 .status-box,

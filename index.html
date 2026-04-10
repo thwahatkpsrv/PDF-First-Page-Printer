@@ -3,17 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PDF First Page Printer</title>
+    <title>PDF Batch Printer</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <main class="app-shell">
       <section class="hero">
         <p class="eyebrow">Electron PDF Printer</p>
-        <h1>Print only page 1 from every PDF in a folder.</h1>
+        <h1>Print the first N pages from every PDF in a folder.</h1>
         <p class="hero-copy">
-          Pick a folder with hundreds of PDFs, choose a printer, and send only the
-          first page of each file to print.
+          Pick a folder with hundreds of PDFs, choose a printer, decide how many
+          pages to print from each file, and start or stop the batch whenever you need.
         </p>
       </section>
 
@@ -39,9 +39,17 @@
             <label for="pdf-count">PDF Files Found</label>
             <input id="pdf-count" type="text" readonly value="0" />
           </div>
+
+          <div class="field-group">
+            <label for="page-count">Pages Per PDF</label>
+            <input id="page-count" type="number" min="1" step="1" value="1" />
+          </div>
         </div>
 
-        <button id="start-print" class="primary" disabled>Print First Pages</button>
+        <div class="action-row">
+          <button id="start-print" class="primary" disabled>Start Print</button>
+          <button id="stop-print" class="secondary" disabled>Stop Print</button>
+        </div>
 
         <div class="status-box">
           <div class="status-row">

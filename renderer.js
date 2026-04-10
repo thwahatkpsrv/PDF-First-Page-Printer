@@ -1,10 +1,12 @@
 const chooseFolderButton = document.getElementById("choose-folder");
 const refreshPrintersButton = document.getElementById("refresh-printers");
 const startPrintButton = document.getElementById("start-print");
+const stopPrintButton = document.getElementById("stop-print");
 const folderPathInput = document.getElementById("folder-path");
 const printerSelect = document.getElementById("printer-select");
 const printerStatus = document.getElementById("printer-status");
 const pdfCountInput = document.getElementById("pdf-count");
+const pageCountInput = document.getElementById("page-count");
 const statusText = document.getElementById("status-text");
 const progressText = document.getElementById("progress-text");
 const progressFill = document.getElementById("progress-fill");
@@ -14,6 +16,26 @@ const failedList = document.getElementById("failed-list");
 let selectedFolder = "";
 let pdfFiles = [];
 let printers = [];
+let isPrinting = false;
+
+function getRequestedPageCount() {
+  const value = Number.parseInt(pageCountInput.value, 10);
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+function updateActionState() {
+  const selectedPrinter = getSelectedPrinter();
+  const printerReady = Boolean(selectedPrinter) && !selectedPrinter.status.blocking;
+  const hasFolder = Boolean(selectedFolder);
+  const hasPdfs = pdfFiles.length > 0;
+
+  startPrintButton.disabled = isPrinting || !printerReady || !hasFolder || !hasPdfs;
+  stopPrintButton.disabled = !isPrinting;
+  chooseFolderButton.disabled = isPrinting;
+  refreshPrintersButton.disabled = isPrinting;
+  printerSelect.disabled = isPrinting;
+  pageCountInput.disabled = isPrinting;
+}
 
 function getSelectedPrinter() {
   return printers.find((printer) => printer.name === printerSelect.value) || null;
@@ -24,7 +46,7 @@ function renderPrinterStatus() {
 
   if (!selectedPrinter) {
     printerStatus.textContent = "No printer selected.";
-    startPrintButton.disabled = true;
+    updateActionState();
     return;
   }
 
@@ -32,12 +54,12 @@ function renderPrinterStatus() {
   printerStatus.textContent = `Status: ${statusLabel}`;
 
   if (selectedPrinter.status.blocking) {
-    startPrintButton.disabled = true;
     statusText.textContent = `Printer issue: ${statusLabel}`;
+    updateActionState();
     return;
   }
 
-  startPrintButton.disabled = pdfFiles.length === 0;
+  updateActionState();
 }
 
 function setProgress(printed, total) {
@@ -99,7 +121,7 @@ async function loadPrinters() {
     option.textContent = "No printers found";
     printerSelect.appendChild(option);
     printerStatus.textContent = "No printers detected by Windows/Electron.";
-    startPrintButton.disabled = true;
+    updateActionState();
     return;
   }
 
@@ -135,40 +157,71 @@ printerSelect.addEventListener("change", () => {
   renderPrinterStatus();
 });
 
+pageCountInput.addEventListener("input", () => {
+  if (getRequestedPageCount() !== Number.parseInt(pageCountInput.value, 10)) {
+    pageCountInput.value = String(getRequestedPageCount());
+  }
+  updateActionState();
+});
+
 startPrintButton.addEventListener("click", async () => {
   if (!selectedFolder) {
     statusText.textContent = "Choose a folder first";
     return;
   }
 
-  startPrintButton.disabled = true;
-  chooseFolderButton.disabled = true;
+  isPrinting = true;
+  updateActionState();
   failedList.innerHTML = "";
-  statusText.textContent = "Printing started...";
+  statusText.textContent = `Printing started. Up to ${getRequestedPageCount()} page(s) per PDF.`;
   setProgress(0, pdfFiles.length);
 
   try {
     const result = await window.printerApp.printFirstPages({
       folderPath: selectedFolder,
-      printerName: printerSelect.value
+      printerName: printerSelect.value,
+      pageCount: getRequestedPageCount()
     });
 
-    statusText.textContent = `Finished. Printed ${result.printed} of ${result.total}`;
+    statusText.textContent = result.cancelled
+      ? `Stopped. Printed ${result.printed} of ${result.total}`
+      : `Finished. Printed ${result.printed} of ${result.total}`;
     renderFailedList(result.failed);
     setProgress(result.printed, result.total);
   } catch (error) {
     statusText.textContent = error.message;
   } finally {
-    chooseFolderButton.disabled = false;
+    isPrinting = false;
+    updateActionState();
     renderPrinterStatus();
   }
 });
 
+stopPrintButton.addEventListener("click", async () => {
+  if (!isPrinting) {
+    return;
+  }
+
+  stopPrintButton.disabled = true;
+  statusText.textContent = "Stopping print job...";
+
+  try {
+    await window.printerApp.cancelPrintJob();
+  } catch (error) {
+    statusText.textContent = error.message;
+  }
+});
+
 window.printerApp.onPrintProgress((progress) => {
-  statusText.textContent = `Processing ${progress.currentFile}`;
+  if (progress.cancelled) {
+    statusText.textContent = `Stopped while processing ${progress.currentFile}`;
+  } else {
+    statusText.textContent = `Processing ${progress.currentFile}`;
+  }
   setProgress(progress.printed, progress.total);
 });
 
 loadPrinters();
 renderPdfList([]);
 renderFailedList([]);
+updateActionState();
